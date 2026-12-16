@@ -15,6 +15,9 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=7", "pyinstaller>=6"]
+# Windows integrated (Kerberos SSO) LDAP auth. ldap3 ships with impacket;
+# winkerberos provides the SSPI/GSSAPI backend ldap3 uses on Windows.
+windows = ["winkerberos>=0.9; platform_system=='Windows'"]
 
 [project.scripts]
 gpo-dumper = "gpo_dumper.cli:main"

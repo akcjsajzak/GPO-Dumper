@@ -44,7 +44,34 @@ pyinstaller gpo-dumper.spec
 ./dist/gpo-dumper --help          # single ~50MB file, no Python needed
 ```
 Build on each target OS (the binary is not cross-platform; build on Windows for
-a `.exe`).
+a `.exe`). On Windows also `pip install winkerberos` for integrated LDAP auth.
+
+### Pre-built binaries (GitHub Actions)
+
+`.github/workflows/build.yml` runs the tests, then builds a single-file binary
+on both Linux and Windows and uploads them as workflow artifacts
+(`gpo-dumper-linux-x64`, `gpo-dumper-windows-x64.exe`). Pushing a `vX.Y.Z` tag
+additionally publishes them to a GitHub Release:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+## Running on Windows (zero-config)
+
+On a domain-joined Windows host you can run the tool **with no arguments**:
+
+```powershell
+gpo-dumper
+```
+
+It auto-detects the domain (`%USERDNSDOMAIN%`) and a DC (`%LOGONSERVER%`, else a
+DNS SRV lookup), reads SYSVOL via the UNC path `\\<domain>\sysvol` (the OS SMB
+redirector uses your logged-on credentials), and enriches over LDAP using
+**integrated Kerberos SSO** — no credentials typed. Each auto-choice is printed
+as an `[auto] ...` line. Override any of it with the normal flags, supply
+`-u/-p/-H/-k` to use specific credentials instead of SSO, or pass `--no-ldap` to
+stay SYSVOL-only.
 
 ## Usage
 

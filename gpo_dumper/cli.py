@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from . import winauto
 from .engine import build_report
 from .ldap_enrich import LdapConfig
 from .model import Severity
@@ -54,9 +55,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     ldapg = p.add_argument_group("LDAP enrichment (optional but recommended)")
     ldapg.add_argument("--ldap", action="store_true",
-                       help="enrich with AD: names, links, filtering, scope")
+                       help="enrich with AD: names, links, filtering, scope "
+                            "(auto-enabled on domain-joined Windows)")
+    ldapg.add_argument("--no-ldap", action="store_true",
+                       help="never enable LDAP, even the Windows auto-connect")
+    ldapg.add_argument("--integrated", action="store_true",
+                       help="use Windows integrated (Kerberos SSO) LDAP auth; "
+                            "no credentials needed (Windows only)")
     ldapg.add_argument("--ldap-server", metavar="HOST",
-                       help="LDAP server (defaults to --dc)")
+                       help="LDAP server (defaults to --dc / auto-detected DC)")
     ldapg.add_argument("--ldaps", action="store_true", help="use LDAPS (636)")
     ldapg.add_argument("--no-scope", action="store_true",
                        help="skip expanding OU membership to objects")
@@ -98,6 +105,41 @@ def _make_source(args):
     raise SystemExit("error: provide --sysvol-path or --dc (see --help)")
 
 
+def apply_windows_auto(args, notes: list[str]) -> None:
+    """On domain-joined Windows, fill in source + LDAP so the tool runs with
+    no arguments. Explicit flags always win; ``--no-ldap`` opts out entirely.
+
+    ``notes`` collects human-readable lines describing what was auto-chosen.
+    """
+    if args.no_ldap or not winauto.is_windows():
+        return
+
+    domain = args.domain or winauto.detect_domain()
+    if domain and not args.domain:
+        args.domain = domain
+        notes.append(f"auto-detected domain: {domain}")
+
+    dc = args.ldap_server or args.dc or winauto.detect_dc(domain)
+    if dc and not args.ldap_server:
+        args.ldap_server = dc
+        notes.append(f"auto-detected DC: {dc}")
+
+    # No SYSVOL source given -> read it via the UNC DFS path with current creds.
+    if not args.sysvol_path and not args.dc:
+        unc = winauto.sysvol_unc(domain)
+        if unc:
+            args.sysvol_path = unc
+            notes.append(f"reading SYSVOL from {unc} (integrated SMB)")
+
+    # Turn on LDAP enrichment (unless already off), and pick integrated auth
+    # when the user supplied no credentials.
+    if domain and dc:
+        args.ldap = True
+        if not (args.username or args.hashes or args.kerberos):
+            args.integrated = True
+            notes.append("LDAP: integrated Kerberos SSO (no credentials)")
+
+
 def _make_ldap_cfg(args) -> LdapConfig | None:
     if not args.ldap:
         return None
@@ -113,6 +155,7 @@ def _make_ldap_cfg(args) -> LdapConfig | None:
         lmhash=lm, nthash=nt, aes_key=args.aes, kerberos=args.kerberos,
         dc_ip=args.dc_ip, use_ssl=args.ldaps,
         scope_expand=not args.no_scope, scope_cap=args.scope_cap,
+        integrated=args.integrated,
     )
 
 
@@ -138,6 +181,11 @@ def _filter_report(report, args):
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    auto_notes: list[str] = []
+    apply_windows_auto(args, auto_notes)
+    for line in auto_notes:
+        print(f"[auto] {line}", file=sys.stderr)
 
     try:
         fs = _make_source(args)

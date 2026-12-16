@@ -58,27 +58,17 @@ class LdapConfig:
     use_ssl: bool = False
     scope_expand: bool = True
     scope_cap: int = 500
+    #: Windows integrated (SSO) auth via ldap3 + SASL/GSSAPI; set by the CLI
+    #: when running domain-joined with no explicit credentials.
+    integrated: bool = False
 
 
 class LdapEnricher:
-    def __init__(self, cfg: LdapConfig):
-        if not _HAVE_LDAP:
-            raise RuntimeError("impacket is required for LDAP enrichment")
+    def __init__(self, cfg: LdapConfig, client: "LdapClient | None" = None):
         self.cfg = cfg
         self.base_dn = _domain_to_dn(cfg.domain)
-        proto = "ldaps" if cfg.use_ssl else "ldap"
-        self.conn = ldap.LDAPConnection(
-            f"{proto}://{cfg.dc_host}", self.base_dn, cfg.dc_ip or cfg.dc_host
-        )
-        if cfg.kerberos:
-            self.conn.kerberosLogin(
-                cfg.username, cfg.password, cfg.domain,
-                cfg.lmhash, cfg.nthash, cfg.aes_key, cfg.dc_ip or cfg.dc_host,
-            )
-        else:
-            self.conn.login(
-                cfg.username, cfg.password, cfg.domain, cfg.lmhash, cfg.nthash
-            )
+        # The client owns the connection and returns normalised dict rows.
+        self.client = client or build_client(cfg)
         self._sid_cache: dict[str, str] = {}
         self._gpo_meta: dict[str, dict] = {}
         self._links_by_guid: dict[str, list[Link]] = {}
@@ -119,18 +109,9 @@ class LdapEnricher:
 
     # ---- loaders --------------------------------------------------------
     def _search(self, base, filt, attrs):
-        try:
-            return self.conn.search(
-                searchBase=base, searchFilter=filt, attributes=attrs,
-                sizeLimit=0,
-            )
-        except ldap.LDAPSearchError as exc:
-            # size-limit exceeded still returns partial results
-            if "sizeLimit" in str(exc) and getattr(exc, "answers", None):
-                return exc.answers
-            return []
-        except Exception:  # noqa: BLE001
-            return []
+        """Delegate to the backend client; always returns a list of dicts
+        shaped ``{"dn": str, <attr>: [bytes, ...]}``."""
+        return self.client.search(base, filt, attrs)
 
     def _load_sid_map(self) -> None:
         res = self._search(
@@ -138,10 +119,7 @@ class LdapEnricher:
             "(|(objectClass=user)(objectClass=group)(objectClass=computer))",
             ["sAMAccountName", "objectSid"],
         )
-        for item in res:
-            d = _entry_to_dict(item)
-            if not d:
-                continue
+        for d in res:
             sid = _decode_sid(d.get("objectSid"))
             sam = _first_str(d.get("sAMAccountName"))
             if sid and sam:
@@ -154,10 +132,7 @@ class LdapEnricher:
             ["cn", "displayName", "gPCFileSysPath", "versionNumber",
              "flags", "gPCWQLFilter", "nTSecurityDescriptor"],
         )
-        for item in res:
-            d = _entry_to_dict(item)
-            if not d:
-                continue
+        for d in res:
             cn = _first_str(d.get("cn"))
             if not cn:
                 continue
@@ -190,10 +165,7 @@ class LdapEnricher:
             f"CN=Sites,{cfg_nc}", "(objectClass=site)",
             ["gPLink", "distinguishedName"],
         )
-        for item in targets:
-            d = _entry_to_dict(item)
-            if not d:
-                continue
+        for d in targets:
             dn = d.get("dn") or _first_str(d.get("distinguishedName"))
             gplink = _first_str(d.get("gPLink"))
             if not dn or not gplink:
@@ -221,15 +193,12 @@ class LdapEnricher:
                 "(|(objectClass=user)(objectClass=computer))",
                 ["sAMAccountName", "objectSid", "objectClass"],
             )
-            for item in res:
+            for d in res:
                 if len(gpo.scoped_objects) >= self.cfg.scope_cap:
                     gpo.notes.append(
                         f"scope truncated at {self.cfg.scope_cap} objects"
                     )
                     return
-                d = _entry_to_dict(item)
-                if not d:
-                    continue
                 dn = d.get("dn")
                 if not dn or dn in seen:
                     continue
@@ -282,6 +251,129 @@ class LdapEnricher:
             if granted and not _is_default_editor(sid):
                 editors.append(Trustee(sid, name, "+".join(granted)))
         return apply_filters, editors
+
+
+# ===================== LDAP backend clients ==============================
+# A client owns one connection and exposes a single search() that returns
+# rows as dicts: {"dn": str, <attr>: [bytes, ...]}. The enricher is backend
+# agnostic; security-descriptor and SID bytes are parsed the same way for both.
+
+class LdapClient:
+    """Interface. ``search`` never raises: it returns [] on error."""
+
+    description = "ldap"
+
+    def search(self, base: str, filt: str, attrs: list[str]) -> list[dict]:
+        raise NotImplementedError
+
+
+class ImpacketClient(LdapClient):
+    """impacket backend: password, NTLM pass-the-hash, Kerberos (ccache)."""
+
+    def __init__(self, cfg: LdapConfig):
+        if not _HAVE_LDAP:
+            raise RuntimeError("impacket is required for LDAP enrichment")
+        self.base_dn = _domain_to_dn(cfg.domain)
+        proto = "ldaps" if cfg.use_ssl else "ldap"
+        self.conn = ldap.LDAPConnection(
+            f"{proto}://{cfg.dc_host}", self.base_dn, cfg.dc_ip or cfg.dc_host
+        )
+        if cfg.kerberos:
+            self.conn.kerberosLogin(
+                cfg.username, cfg.password, cfg.domain,
+                cfg.lmhash, cfg.nthash, cfg.aes_key, cfg.dc_ip or cfg.dc_host,
+            )
+        else:
+            self.conn.login(
+                cfg.username, cfg.password, cfg.domain, cfg.lmhash, cfg.nthash
+            )
+        self.description = f"impacket ldap://{cfg.dc_host}"
+
+    def search(self, base, filt, attrs):
+        try:
+            raw = self.conn.search(
+                searchBase=base, searchFilter=filt, attributes=attrs, sizeLimit=0
+            )
+        except ldap.LDAPSearchError as exc:
+            if "sizeLimit" in str(exc) and getattr(exc, "answers", None):
+                raw = exc.answers
+            else:
+                return []
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for item in raw:
+            d = _entry_to_dict(item)
+            if d:
+                out.append(d)
+        return out
+
+
+class Ldap3Client(LdapClient):
+    """ldap3 backend, used for Windows integrated (SSO) auth via SASL/GSSAPI.
+
+    Also handles plaintext simple/NTLM binds if ever needed, but the CLI only
+    routes the integrated case here; impacket remains the default elsewhere.
+    """
+
+    def __init__(self, cfg: LdapConfig):
+        try:
+            import ldap3
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(
+                "ldap3 is required for Windows integrated LDAP auth"
+            ) from exc
+        self._ldap3 = ldap3
+        self.base_dn = _domain_to_dn(cfg.domain)
+        port = 636 if cfg.use_ssl else 389
+        server = ldap3.Server(
+            cfg.dc_host, port=port, use_ssl=cfg.use_ssl, get_info=ldap3.NONE
+        )
+        if cfg.integrated:
+            # Kerberos SSO: on Windows this uses the logged-on user's TGT via
+            # winkerberos/SSPI; no password is supplied.
+            self.conn = ldap3.Connection(
+                server, authentication=ldap3.SASL, sasl_mechanism=ldap3.KERBEROS,
+                auto_bind=True,
+            )
+            self.description = f"ldap3 (integrated/Kerberos) ldap://{cfg.dc_host}"
+        elif cfg.username:
+            user = f"{cfg.domain}\\{cfg.username}"
+            self.conn = ldap3.Connection(
+                server, user=user, password=cfg.password,
+                authentication=ldap3.NTLM, auto_bind=True,
+            )
+            self.description = f"ldap3 (NTLM) ldap://{cfg.dc_host}"
+        else:
+            self.conn = ldap3.Connection(server, auto_bind=True)  # anonymous
+            self.description = f"ldap3 (anonymous) ldap://{cfg.dc_host}"
+
+    def search(self, base, filt, attrs):
+        ldap3 = self._ldap3
+        try:
+            self.conn.search(
+                search_base=base, search_filter=filt,
+                search_scope=ldap3.SUBTREE, attributes=attrs,
+            )
+        except Exception:  # noqa: BLE001
+            return []
+        out = []
+        for entry in self.conn.response or []:
+            if entry.get("type") != "searchResEntry":
+                continue
+            d = {"dn": entry.get("dn", "")}
+            for key, vals in (entry.get("raw_attributes") or {}).items():
+                d[key] = list(vals)  # list of bytes
+            out.append(d)
+        return out
+
+
+def build_client(cfg: LdapConfig) -> LdapClient:
+    """Pick a backend. Windows integrated SSO -> ldap3; everything else ->
+    impacket (keeps pass-the-hash and Kerberos-ccache behaviour)."""
+    if cfg.integrated:
+        return Ldap3Client(cfg)
+    return ImpacketClient(cfg)
 
 
 # ===================== module-level helpers ==============================

@@ -5,6 +5,8 @@
 #
 # impacket pulls in pycryptodomex and pyasn1 modules that PyInstaller's
 # static analysis misses, so we collect them explicitly.
+import sys
+
 from PyInstaller.utils.hooks import collect_submodules
 
 hidden = (
@@ -12,7 +14,13 @@ hidden = (
     + collect_submodules("Cryptodome")
     + collect_submodules("pyasn1")
     + collect_submodules("pyasn1_modules")
+    + collect_submodules("ldap3")       # Windows integrated LDAP backend
+    + collect_submodules("dns")         # SRV-based DC discovery
 )
+
+# Windows integrated (Kerberos SSO) auth needs winkerberos; bundle it there.
+if sys.platform == "win32":
+    hidden += collect_submodules("winkerberos")
 
 a = Analysis(
     ["pyinstaller_entry.py"],
@@ -22,7 +30,7 @@ a = Analysis(
     hiddenimports=hidden,
     hookspath=[],
     runtime_hooks=[],
-    excludes=["flask", "werkzeug", "ldap3", "ldapdomaindump"],
+    excludes=["flask", "werkzeug", "ldapdomaindump"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
