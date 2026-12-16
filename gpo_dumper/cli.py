@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 
 from . import winauto
@@ -86,6 +87,9 @@ def build_parser() -> argparse.ArgumentParser:
     out.add_argument("--no-color", action="store_true")
     out.add_argument("--max-scope", type=int, default=20,
                      help="affected objects to print per GPO (default 20)")
+    out.add_argument("--debug", action="store_true",
+                     help="verbose debug logging to stderr: LDAP bind, every "
+                          "LDAP/SMB query and result counts")
     return p
 
 
@@ -181,6 +185,14 @@ def _filter_report(report, args):
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.WARNING,
+        format="[%(levelname)s] %(name)s: %(message)s",
+        stream=sys.stderr,
+    )
+    log = logging.getLogger("gpo_dumper.cli")
+    log.debug("args: %s", vars(args))
 
     auto_notes: list[str] = []
     apply_windows_auto(args, auto_notes)

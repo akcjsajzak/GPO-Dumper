@@ -7,11 +7,14 @@ or a query fails, enrichment is skipped and the SYSVOL-only report still stands.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 
 from .model import GPO, Link, ScopedObject, Trustee
 from .sids import resolve_well_known
+
+log = logging.getLogger("gpo_dumper.ldap")
 
 try:
     from impacket.ldap import ldap, ldapasn1
@@ -79,6 +82,9 @@ class LdapEnricher:
         self._load_sid_map()
         self._load_gpos()
         self._load_links()
+        log.debug("loaded %d SID mappings, %d GPOs in AD, links for %d GPOs",
+                  len(self._sid_cache), len(self._gpo_meta),
+                  len(self._links_by_guid))
 
     def enrich(self, gpo: GPO) -> None:
         guid = _norm_guid(gpo.guid)
@@ -287,7 +293,12 @@ class ImpacketClient(LdapClient):
             self.conn.login(
                 cfg.username, cfg.password, cfg.domain, cfg.lmhash, cfg.nthash
             )
+        method = "kerberos" if cfg.kerberos else (
+            "pass-the-hash" if cfg.nthash else "password")
         self.description = f"impacket ldap://{cfg.dc_host}"
+        log.debug("LDAP bind OK: %s as %s\\%s (%s), base=%s",
+                  self.description, cfg.domain, cfg.username or "<none>",
+                  method, self.base_dn)
 
     def search(self, base, filt, attrs):
         try:
@@ -296,16 +307,21 @@ class ImpacketClient(LdapClient):
             )
         except ldap.LDAPSearchError as exc:
             if "sizeLimit" in str(exc) and getattr(exc, "answers", None):
+                log.debug("search hit size limit (partial): base=%s filter=%s", base, filt)
                 raw = exc.answers
             else:
+                log.debug("search error: base=%s filter=%s err=%s", base, filt, exc)
                 return []
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            log.debug("search exception: base=%s filter=%s err=%s", base, filt, exc)
             return []
         out = []
         for item in raw:
             d = _entry_to_dict(item)
             if d:
                 out.append(d)
+        log.debug("search: base=%s filter=%s attrs=%d -> %d rows",
+                  base, filt, len(attrs), len(out))
         return out
 
 
@@ -347,6 +363,8 @@ class Ldap3Client(LdapClient):
         else:
             self.conn = ldap3.Connection(server, auto_bind=True)  # anonymous
             self.description = f"ldap3 (anonymous) ldap://{cfg.dc_host}"
+        log.debug("LDAP bind OK: %s, whoami=%s, base=%s",
+                  self.description, _safe_whoami(self.conn), self.base_dn)
 
     def search(self, base, filt, attrs):
         ldap3 = self._ldap3
@@ -355,7 +373,8 @@ class Ldap3Client(LdapClient):
                 search_base=base, search_filter=filt,
                 search_scope=ldap3.SUBTREE, attributes=attrs,
             )
-        except Exception:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001
+            log.debug("search exception: base=%s filter=%s err=%s", base, filt, exc)
             return []
         out = []
         for entry in self.conn.response or []:
@@ -365,6 +384,8 @@ class Ldap3Client(LdapClient):
             for key, vals in (entry.get("raw_attributes") or {}).items():
                 d[key] = list(vals)  # list of bytes
             out.append(d)
+        log.debug("search: base=%s filter=%s attrs=%d -> %d rows",
+                  base, filt, len(attrs), len(out))
         return out
 
 
@@ -377,6 +398,13 @@ def build_client(cfg: LdapConfig) -> LdapClient:
 
 
 # ===================== module-level helpers ==============================
+def _safe_whoami(conn) -> str:
+    try:
+        return conn.extend.standard.who_am_i() or "?"
+    except Exception:  # noqa: BLE001
+        return "?"
+
+
 def _domain_to_dn(domain: str) -> str:
     return ",".join(f"DC={p}" for p in domain.split("."))
 

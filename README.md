@@ -109,7 +109,9 @@ gpo-dumper --sysvol-path ./sysvol -d corp.local \
 ### Output / filtering
 `--json`, `-o FILE`, `--gpo SUBSTR` (repeatable, matches name or GUID),
 `--only-interesting`, `--min-severity {info,low,medium,high,critical}`,
-`--no-findings`, `--no-settings`, `--no-color`, `--max-scope N`.
+`--no-findings`, `--no-settings`, `--no-color`, `--max-scope N`, `--debug`
+(verbose stderr logging: LDAP bind/whoami, every LDAP & SMB query and its result
+count — the first thing to reach for when an enrichment run misbehaves).
 
 Exit code is `1` when any high/critical finding is present (handy in CI).
 

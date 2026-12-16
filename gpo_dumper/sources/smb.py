@@ -6,7 +6,11 @@ GET files under the SYSVOL share.
 """
 from __future__ import annotations
 
+import logging
+
 from .vfs import SysvolFS
+
+log = logging.getLogger("gpo_dumper.smb")
 
 try:
     from impacket.smbconnection import SMBConnection
@@ -51,9 +55,12 @@ class SmbSysvol(SysvolFS):
         except Exception as exc:  # noqa: BLE001
             raise SMBError(f"SMB authentication failed: {exc}") from exc
 
+        log.debug("SMB login OK: //%s/%s as %s\\%s (kerberos=%s)",
+                  dc_host, self.SHARE, domain, username or "<none>", kerberos)
         # SYSVOL always exposes one dir per domain FQDN; pick the configured one.
         self._domain_dir = self._resolve_domain_dir(domain)
         self.description = f"\\\\{dc_host}\\{self.SHARE}\\{self._domain_dir}"
+        log.debug("SYSVOL domain dir resolved to: %s", self._domain_dir)
 
     # ---- share path helpers --------------------------------------------
     def _share_path(self, path: str) -> str:

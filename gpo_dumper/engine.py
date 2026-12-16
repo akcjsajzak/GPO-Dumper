@@ -1,12 +1,16 @@
 """Glue: build a Report from a SYSVOL source + optional LDAP enrichment."""
 from __future__ import annotations
 
+import logging
+
 from .collector import collect_gpo
 from . import findings as findings_mod
 from .ldap_enrich import LdapConfig, LdapEnricher, _norm_guid
 from .model import GPO, Report
 from .sids import resolve_well_known
 from .sources.vfs import SysvolFS
+
+log = logging.getLogger("gpo_dumper.engine")
 
 
 def build_report(
@@ -22,15 +26,19 @@ def build_report(
 
     if ldap_cfg is not None:
         try:
+            log.debug("connecting LDAP: server=%s domain=%s integrated=%s",
+                      ldap_cfg.dc_host, ldap_cfg.domain, ldap_cfg.integrated)
             enricher = LdapEnricher(ldap_cfg)
             enricher.load()
             report.ldap_used = True
             resolver = _make_resolver(enricher)
         except Exception as exc:  # noqa: BLE001
+            log.debug("LDAP enrichment failed: %s", exc, exc_info=True)
             report.global_findings.append(_ldap_warning(str(exc)))
             enricher = None
 
     guids = {g.upper() for g in fs.list_policy_guids()}
+    log.debug("source=%s: %d GPO folders in SYSVOL", fs.description, len(guids))
 
     # 1. SYSVOL-present GPOs
     for guid in sorted(guids):

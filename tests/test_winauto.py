@@ -64,6 +64,11 @@ def test_auto_uses_supplied_creds(monkeypatch):
     assert args.integrated is False  # creds supplied -> not integrated
 
 
+def test_debug_flag_parses():
+    assert _args(["--debug"]).debug is True
+    assert _args([]).debug is False
+
+
 def test_auto_keeps_explicit_sysvol(monkeypatch):
     monkeypatch.setattr(winauto, "is_windows", lambda: True)
     monkeypatch.setattr(winauto, "detect_domain", lambda: "corp.local")
