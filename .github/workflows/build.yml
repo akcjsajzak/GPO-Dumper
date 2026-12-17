@@ -33,10 +33,9 @@ jobs:
         include:
           - os: ubuntu-latest
             artifact: gpo-dumper-linux-x64
-            binary: gpo-dumper
           - os: windows-latest
-            artifact: gpo-dumper-windows-x64.exe
-            binary: gpo-dumper.exe
+            # one-folder build (AppLocker-safe), shipped as a zip
+            artifact: gpo-dumper-windows-x64.zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -57,19 +56,28 @@ jobs:
       - name: Build binary
         run: pyinstaller gpo-dumper.spec
 
-      - name: Smoke test (Linux)
+      - name: Smoke test (Linux, single file)
         if: runner.os == 'Linux'
         run: ./dist/gpo-dumper --help
 
-      - name: Smoke test (Windows)
+      - name: Smoke test (Windows, one-folder / no extraction)
         if: runner.os == 'Windows'
-        run: .\dist\gpo-dumper.exe --help
+        run: .\dist\gpo-dumper\gpo-dumper.exe --help
 
-      - name: Rename binary
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
         shell: bash
         run: |
           mkdir -p out
-          cp "dist/${{ matrix.binary }}" "out/${{ matrix.artifact }}"
+          cp dist/gpo-dumper "out/${{ matrix.artifact }}"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          # zip the whole one-folder bundle (exe + _internal with the DLLs)
+          Compress-Archive -Path dist/gpo-dumper/* -DestinationPath "out/${{ matrix.artifact }}"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

@@ -41,20 +41,30 @@ python -m gpo_dumper --help
 ```bash
 pip install pyinstaller impacket
 pyinstaller gpo-dumper.spec
-./dist/gpo-dumper --help          # single ~50MB file, no Python needed
 ```
-Build on each target OS (the binary is not cross-platform; build on Windows for
-a `.exe`). On Windows also `pip install winkerberos` for integrated LDAP auth.
+- **Linux/macOS**: a single file, `dist/gpo-dumper`.
+- **Windows**: a one-**folder** build, `dist/gpo-dumper/gpo-dumper.exe` plus an
+  `_internal/` directory of DLLs. Run the exe from inside that folder (or ship
+  the whole folder). On Windows also `pip install winkerberos` for integrated
+  LDAP auth.
+
+> **Why one-folder on Windows (AppLocker).** A PyInstaller *one-file* exe
+> unpacks Python and its DLLs into `%TEMP%\_MEIxxxxxx` at startup and loads them
+> from there. On hosts with AppLocker DLL rules that temp path is user-writable
+> and therefore blocked, so the exe dies before it runs. The one-folder build
+> extracts **nothing**: the DLLs sit beside the exe and load from the same
+> directory you launched it from (already an allowed path, or the exe itself
+> wouldn't run). Force one-folder on any OS with `GPO_DUMPER_ONEDIR=1`.
 
 ### Pre-built binaries (GitHub Actions)
 
-`.github/workflows/build.yml` runs the tests, then builds a single-file binary
-on both Linux and Windows and uploads them as workflow artifacts
-(`gpo-dumper-linux-x64`, `gpo-dumper-windows-x64.exe`). Pushing a `vX.Y.Z` tag
-additionally publishes them to a GitHub Release:
+`.github/workflows/build.yml` runs the tests, then builds on both Linux and
+Windows and uploads the results as workflow artifacts: `gpo-dumper-linux-x64`
+(single file) and `gpo-dumper-windows-x64.zip` (the one-folder bundle). Pushing
+a `vX.Y.Z` tag additionally publishes them to a GitHub Release:
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+git tag v1.0.0 && git push origin v1.0.0
 ```
 
 ## Running on Windows (zero-config)
