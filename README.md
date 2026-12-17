@@ -44,9 +44,11 @@ pyinstaller gpo-dumper.spec
 ```
 - **Linux/macOS**: a single file, `dist/gpo-dumper`.
 - **Windows**: a one-**folder** build, `dist/gpo-dumper/gpo-dumper.exe` plus an
-  `_internal/` directory of DLLs. Run the exe from inside that folder (or ship
-  the whole folder). On Windows also `pip install winkerberos` for integrated
-  LDAP auth.
+  `_internal/` directory of DLLs. **Keep the exe and `_internal/` together** —
+  `gpo-dumper.exe` is only the launcher; run it alone (or from inside a zip
+  preview) and Windows fails with error 193, *"n'est pas une application valide
+  pour votre environnement"*. Extract the whole folder to disk and run it from
+  there. On Windows also `pip install winkerberos` for integrated LDAP auth.
 
 > **Why one-folder on Windows (AppLocker).** A PyInstaller *one-file* exe
 > unpacks Python and its DLLs into `%TEMP%\_MEIxxxxxx` at startup and loads them
