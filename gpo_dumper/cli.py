@@ -35,6 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=_EPILOG,
     )
+    from . import __version__
+    p.add_argument("--version", action="version",
+                   version=f"gpo-dumper {__version__}")
 
     src = p.add_argument_group("SYSVOL source (pick one)")
     src.add_argument("--sysvol-path", metavar="DIR",
